@@ -1,0 +1,213 @@
+# ==============================================================================
+# PROJECT CONDUCT
+# This workflow supports study, organization, and publication with respect,
+# clarity, and fidelity to the King James Version (KJV) text.
+# Anyone using or adapting this workflow is invited to safeguard text
+# integrity, clearly separate study/commentary from the base text, and act
+# with responsibility and reverence.
+# ==============================================================================
+
+name: "Sovereign Node Architecture (Skeleton)"
+
+on:
+  push:
+    branches: [ "main" ]
+    paths:
+      - ".github/workflows/sovereign-node-skeleton.yml"
+      - "src/**"
+  workflow_dispatch:
+    inputs:
+      node_id:
+        description: "Node identifier in N/TOTAL format (e.g., 400/500)"
+        required: true
+        default: "400/500"
+        type: string
+      max_nodes:
+        description: "Maximum allowed nodes (default: 500)"
+        required: false
+        default: "500"
+        type: string
+      protocol_mode:
+        description: "Protocol execution mode"
+        required: true
+        default: "consensus"
+        type: choice
+        options:
+          - consensus
+          - worker
+          - diagnostic
+      target_file:
+        description: "Optional file path to compute SHA-256 integrity seal (if present)"
+        required: false
+        default: ""
+        type: string
+      operator_name:
+        description: "Operator name (optional - defaults to GitHub actor when empty)"
+        required: false
+        default: ""
+        type: string
+  workflow_call:
+    inputs:
+      node_id:
+        required: false
+        default: "1/1"
+        type: string
+      max_nodes:
+        required: false
+        default: "500"
+        type: string
+      protocol_mode:
+        required: false
+        default: "consensus"
+        type: string
+      target_file:
+        required: false
+        default: ""
+        type: string
+      operator_name:
+        required: false
+        default: ""
+        type: string
+    outputs:
+      validated_node:
+        description: "Validated node identifier"
+        value: ${{ jobs.sovereign_node.outputs.validated_node }}
+      resolved_mode:
+        description: "Executed protocol mode"
+        value: ${{ jobs.sovereign_node.outputs.resolved_mode }}
+      content_fingerprint:
+        description: "SHA-256 integrity seal for target_file (or 'none' when unset)"
+        value: ${{ jobs.sovereign_node.outputs.content_fingerprint }}
+
+concurrency:
+  group: sovereign-${{ github.repository }}-${{ inputs.node_id || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  ENGINE_NAME: ${{ vars.SOVEREIGN_ENGINE || 'Sovereign Node Engine' }}
+
+jobs:
+  sovereign_node:
+    name: "Node ${{ inputs.node_id || '400/500' }} [${{ inputs.protocol_mode || 'consensus' }}]"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      validated_node: ${{ steps.contract.outputs.node_id }}
+      resolved_mode: ${{ steps.contract.outputs.mode }}
+      content_fingerprint: ${{ steps.contract.outputs.fingerprint }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Validate Node Contract & Bounds
+        id: contract
+        env:
+          RAW_NODE_ID: ${{ inputs.node_id }}
+          RAW_MAX_NODES: ${{ inputs.max_nodes }}
+          RAW_MODE: ${{ inputs.protocol_mode }}
+          RAW_TARGET_FILE: ${{ inputs.target_file }}
+          RAW_OPERATOR: ${{ inputs.operator_name }}
+          VAR_OPERATOR: ${{ vars.SOVEREIGN_OPERATOR }}
+        run: |
+          set -euo pipefail
+          NODE_VAL="${RAW_NODE_ID:-400/500}"
+          MAX_VAL="${RAW_MAX_NODES:-500}"
+          MODE_VAL="${RAW_MODE:-consensus}"
+          TARGET_VAL="${RAW_TARGET_FILE}"
+
+          if [[ ! "$MAX_VAL" =~ ^[0-9]+$ ]] || (( 10#$MAX_VAL < 1 )); then
+            echo "::error::Invalid max_nodes ('$MAX_VAL'). Must be an integer greater than or equal to 1."
+            exit 1
+          fi
+          MAX_NUM=$((10#$MAX_VAL))
+
+          if [[ ! "$NODE_VAL" =~ ^([0-9]+)/([0-9]+)$ ]]; then
+            echo "::error::Invalid node_id ('$NODE_VAL'). Expected format: 'N/TOTAL'."
+            exit 1
+          fi
+          NODE_NUM=$((10#${BASH_REMATCH[1]}))
+          NODE_TOTAL=$((10#${BASH_REMATCH[2]}))
+
+          if (( NODE_NUM < 1 || NODE_NUM > MAX_NUM )); then
+            echo "::error::Node number ($NODE_NUM) out of allowed bounds (1..$MAX_NUM)."
+            exit 1
+          fi
+
+          if (( NODE_TOTAL < NODE_NUM )); then
+            echo "::error::Total nodes ($NODE_TOTAL) cannot be less than current node ($NODE_NUM)."
+            exit 1
+          fi
+
+          case "$MODE_VAL" in
+            consensus|worker|diagnostic) ;;
+            *)
+              echo "::error::Invalid protocol_mode ('$MODE_VAL'). Use: consensus, worker, or diagnostic."
+              exit 1
+              ;;
+          esac
+
+          if [[ -n "$TARGET_VAL" ]]; then
+            if [[ ! -f "$TARGET_VAL" ]]; then
+              echo "::error::Target file not found ('$TARGET_VAL')."
+              exit 1
+            fi
+            FINGERPRINT="$(sha256sum "$TARGET_VAL" | awk '{print $1}')"
+          else
+            FINGERPRINT="none"
+          fi
+
+          RESOLVED_OPERATOR="${RAW_OPERATOR:-${VAR_OPERATOR:-${GITHUB_ACTOR}}}"
+
+          {
+            echo "VALIDATED_NODE=$NODE_VAL"
+            echo "VALIDATED_NUM=$NODE_NUM"
+            echo "VALIDATED_TOTAL=$NODE_TOTAL"
+            echo "VALIDATED_MAX=$MAX_NUM"
+            echo "VALIDATED_MODE=$MODE_VAL"
+            echo "TARGET_FILE_PATH=${TARGET_VAL:-none}"
+            echo "CONTENT_FINGERPRINT=$FINGERPRINT"
+            echo "RESOLVED_OPERATOR=$RESOLVED_OPERATOR"
+          } >> "$GITHUB_ENV"
+
+          {
+            echo "node_id=$NODE_VAL"
+            echo "mode=$MODE_VAL"
+            echo "fingerprint=$FINGERPRINT"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Execute Sovereign Protocol
+        run: |
+          set -euo pipefail
+          echo "::group::Protocol Execution ($VALIDATED_MODE)"
+          echo "Engine: $ENGINE_NAME | Node: $VALIDATED_NODE | Operator: $RESOLVED_OPERATOR | SHA-256: $CONTENT_FINGERPRINT"
+          case "$VALIDATED_MODE" in
+            consensus)
+              echo "[CONSENSUS] Verifying quorum integrity and node state $VALIDATED_NUM/$VALIDATED_TOTAL..."
+              ;;
+            worker)
+              echo "[WORKER] Running isolated execution for node $VALIDATED_NUM/$VALIDATED_TOTAL..."
+              ;;
+            diagnostic)
+              echo "[DIAGNOSTIC] Dry-run inspection completed with no side effects."
+              ;;
+          esac
+          echo "::endgroup::"
+
+      - name: Publish Execution Telemetry
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          {
+            echo "### $ENGINE_NAME — Execution Report"
+            echo "- **Node:** \`${VALIDATED_NODE:-N/A}\` (Limit: \`${VALIDATED_MAX:-500}\`)"
+            echo "- **Mode:** \`${VALIDATED_MODE:-N/A}\`"
+            echo "- **Target File:** \`${TARGET_FILE_PATH:-none}\`"
+            echo "- **SHA-256 Seal:** \`${CONTENT_FINGERPRINT:-none}\`"
+            echo "- **Operator (HITL):** \`${RESOLVED_OPERATOR:-$GITHUB_ACTOR}\`"
+            echo "- **Branch / Commit:** \`${GITHUB_REF_NAME}\` (\`${GITHUB_SHA::7}\`)"
+            echo "- **Status:** \`${JOB_STATUS}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
