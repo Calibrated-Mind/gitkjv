@@ -1,32 +1,31 @@
 # ==============================================================================
-# PROJECT CONDUCT
+# PROJECT CONTEXT
 # This workflow supports study, organization, and publication with respect,
-# clarity, and fidelity to the King James Version (KJV) text.
+# clarity, and fidelity to the King James Version (KJV) text and historical
+# textual roots (including Textus Receptus and the 1611 baseline).
 # Anyone using or adapting this workflow is invited to safeguard text
 # integrity, clearly separate study/commentary from the base text, and act
 # with responsibility and reverence.
 # ==============================================================================
 
-name: "Sovereign Node Architecture (Skeleton)"
+name: "Sovereign Node Architecture (KJV)"
 
 on:
   push:
     branches: [ "main" ]
     paths:
-      - ".github/workflows/sovereign-node-skeleton.yml"
+      - ".github/workflows/**"
       - "src/**"
   workflow_dispatch:
     inputs:
       node_id:
-        description: "Node identifier in N/TOTAL format (e.g., 400/500)"
+        description: "Node identifier in N/TOTAL format (e.g., 0/1)"
         required: true
-        default: "400/500"
-        type: string
+        default: "0/1"
       max_nodes:
-        description: "Maximum allowed nodes (default: 500)"
+        description: "Maximum allowed nodes (default: 1)"
         required: false
-        default: "500"
-        type: string
+        default: "1"
       protocol_mode:
         description: "Protocol execution mode"
         required: true
@@ -36,13 +35,18 @@ on:
           - consensus
           - worker
           - diagnostic
+      baseline_file:
+        description: "Optional path to clean reference baseline file (Absolute Zero)"
+        required: false
+        default: ""
+        type: string
       target_file:
-        description: "Optional file path to compute SHA-256 integrity seal (if present)"
+        description: "Optional file path to evaluate against baseline and compute integrity seals"
         required: false
         default: ""
         type: string
       operator_name:
-        description: "Operator name (optional - defaults to GitHub actor when empty)"
+        description: "Operator name (optional; defaults to GitHub actor when empty)"
         required: false
         default: ""
         type: string
@@ -50,15 +54,19 @@ on:
     inputs:
       node_id:
         required: false
-        default: "1/1"
+        default: "0/1"
         type: string
       max_nodes:
         required: false
-        default: "500"
+        default: "1"
         type: string
       protocol_mode:
         required: false
         default: "consensus"
+        type: string
+      baseline_file:
+        required: false
+        default: ""
         type: string
       target_file:
         required: false
@@ -75,13 +83,25 @@ on:
       resolved_mode:
         description: "Executed protocol mode"
         value: ${{ jobs.sovereign_node.outputs.resolved_mode }}
-      content_fingerprint:
-        description: "SHA-256 integrity seal for target_file (or 'none' when unset)"
-        value: ${{ jobs.sovereign_node.outputs.content_fingerprint }}
+      baseline_raw_fingerprint:
+        description: "Raw SHA-256 fingerprint for baseline_file (or 'none' when unset)"
+        value: ${{ jobs.sovereign_node.outputs.baseline_raw_fingerprint }}
+      baseline_canonical_fingerprint:
+        description: "Canonical SHA-256 fingerprint for baseline_file (or 'none' when unset)"
+        value: ${{ jobs.sovereign_node.outputs.baseline_canonical_fingerprint }}
+      raw_fingerprint:
+        description: "Raw SHA-256 fingerprint for target_file (or 'none' when unset)"
+        value: ${{ jobs.sovereign_node.outputs.raw_fingerprint }}
+      canonical_fingerprint:
+        description: "Canonical SHA-256 fingerprint for target_file (or 'none' when unset)"
+        value: ${{ jobs.sovereign_node.outputs.canonical_fingerprint }}
+      h0_status:
+        description: "Null hypothesis (H0) comparison result between baseline and target"
+        value: ${{ jobs.sovereign_node.outputs.h0_status }}
 
 concurrency:
-  group: sovereign-${{ github.repository }}-${{ inputs.node_id || github.ref }}
-  cancel-in-progress: true
+  group: sovereign-${{ github.repository }}-${{ github.run_id }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -91,48 +111,56 @@ env:
 
 jobs:
   sovereign_node:
-    name: "Node ${{ inputs.node_id || '400/500' }} [${{ inputs.protocol_mode || 'consensus' }}]"
+    name: "Node ${{ inputs.node_id || '0/1' }} [${{ inputs.protocol_mode || 'consensus' }}]"
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
-      validated_node: ${{ steps.contract.outputs.node_id }}
-      resolved_mode: ${{ steps.contract.outputs.mode }}
-      content_fingerprint: ${{ steps.contract.outputs.fingerprint }}
+      validated_node: ${{ steps.contract.outputs.validated_node }}
+      resolved_mode: ${{ steps.contract.outputs.resolved_mode }}
+      baseline_raw_fingerprint: ${{ steps.contract.outputs.baseline_raw_fingerprint }}
+      baseline_canonical_fingerprint: ${{ steps.contract.outputs.baseline_canonical_fingerprint }}
+      raw_fingerprint: ${{ steps.contract.outputs.raw_fingerprint }}
+      canonical_fingerprint: ${{ steps.contract.outputs.canonical_fingerprint }}
+      h0_status: ${{ steps.contract.outputs.h0_status }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Validate Node Contract & Bounds
+      - name: Validate Node Contract & Fingerprints
         id: contract
         env:
           RAW_NODE_ID: ${{ inputs.node_id }}
           RAW_MAX_NODES: ${{ inputs.max_nodes }}
           RAW_MODE: ${{ inputs.protocol_mode }}
+          RAW_BASELINE_FILE: ${{ inputs.baseline_file }}
           RAW_TARGET_FILE: ${{ inputs.target_file }}
           RAW_OPERATOR: ${{ inputs.operator_name }}
           VAR_OPERATOR: ${{ vars.SOVEREIGN_OPERATOR }}
         run: |
           set -euo pipefail
-          NODE_VAL="${RAW_NODE_ID:-400/500}"
-          MAX_VAL="${RAW_MAX_NODES:-500}"
+          NODE_VAL="${RAW_NODE_ID:-0/1}"
+          MAX_VAL="${RAW_MAX_NODES:-1}"
           MODE_VAL="${RAW_MODE:-consensus}"
+          BASELINE_VAL="${RAW_BASELINE_FILE}"
           TARGET_VAL="${RAW_TARGET_FILE}"
 
           if [[ ! "$MAX_VAL" =~ ^[0-9]+$ ]] || (( 10#$MAX_VAL < 1 )); then
             echo "::error::Invalid max_nodes ('$MAX_VAL'). Must be an integer greater than or equal to 1."
             exit 1
           fi
+
           MAX_NUM=$((10#$MAX_VAL))
 
           if [[ ! "$NODE_VAL" =~ ^([0-9]+)/([0-9]+)$ ]]; then
             echo "::error::Invalid node_id ('$NODE_VAL'). Expected format: 'N/TOTAL'."
             exit 1
           fi
+
           NODE_NUM=$((10#${BASH_REMATCH[1]}))
           NODE_TOTAL=$((10#${BASH_REMATCH[2]}))
 
-          if (( NODE_NUM < 1 || NODE_NUM > MAX_NUM )); then
-            echo "::error::Node number ($NODE_NUM) out of allowed bounds (1..$MAX_NUM)."
+          if (( NODE_NUM < 0 || NODE_NUM > MAX_NUM )); then
+            echo "::error::Node number ($NODE_NUM) out of allowed bounds (0..$MAX_NUM)."
             exit 1
           fi
 
@@ -149,14 +177,45 @@ jobs:
               ;;
           esac
 
+          canonical_hash() {
+            local file_path="$1"
+            LC_ALL=C tr -s '[:space:]' ' ' < "$file_path" \
+              | sed -e 's/^ //; s/ $//' \
+              | sha256sum \
+              | awk '{print $1}'
+          }
+
+          BASELINE_RAW="none"
+          BASELINE_CANONICAL="none"
+          if [[ -n "$BASELINE_VAL" ]]; then
+            if [[ ! -f "$BASELINE_VAL" ]]; then
+              echo "::error::Baseline file not found ('$BASELINE_VAL')."
+              exit 1
+            fi
+            BASELINE_RAW="$(sha256sum "$BASELINE_VAL" | awk '{print $1}')"
+            BASELINE_CANONICAL="$(canonical_hash "$BASELINE_VAL")"
+          fi
+
+          TARGET_RAW="none"
+          TARGET_CANONICAL="none"
           if [[ -n "$TARGET_VAL" ]]; then
             if [[ ! -f "$TARGET_VAL" ]]; then
               echo "::error::Target file not found ('$TARGET_VAL')."
               exit 1
             fi
-            FINGERPRINT="$(sha256sum "$TARGET_VAL" | awk '{print $1}')"
-          else
-            FINGERPRINT="none"
+            TARGET_RAW="$(sha256sum "$TARGET_VAL" | awk '{print $1}')"
+            TARGET_CANONICAL="$(canonical_hash "$TARGET_VAL")"
+          fi
+
+          H0_STATUS="uncompared"
+          if [[ "$BASELINE_RAW" != "none" && "$TARGET_RAW" != "none" ]]; then
+            if [[ "$BASELINE_RAW" == "$TARGET_RAW" && "$BASELINE_CANONICAL" == "$TARGET_CANONICAL" ]]; then
+              H0_STATUS="h0_intact_exact"
+            elif [[ "$BASELINE_CANONICAL" == "$TARGET_CANONICAL" ]]; then
+              H0_STATUS="h0_preserved_formatting_or_orthography_only"
+            else
+              H0_STATUS="h0_divergent_content_change"
+            fi
           fi
 
           RESOLVED_OPERATOR="${RAW_OPERATOR:-${VAR_OPERATOR:-${GITHUB_ACTOR}}}"
@@ -167,25 +226,34 @@ jobs:
             echo "VALIDATED_TOTAL=$NODE_TOTAL"
             echo "VALIDATED_MAX=$MAX_NUM"
             echo "VALIDATED_MODE=$MODE_VAL"
+            echo "BASELINE_FILE_PATH=${BASELINE_VAL:-none}"
             echo "TARGET_FILE_PATH=${TARGET_VAL:-none}"
-            echo "CONTENT_FINGERPRINT=$FINGERPRINT"
+            echo "BASELINE_RAW_FINGERPRINT=$BASELINE_RAW"
+            echo "BASELINE_CANONICAL_FINGERPRINT=$BASELINE_CANONICAL"
+            echo "RAW_FINGERPRINT=$TARGET_RAW"
+            echo "CANONICAL_FINGERPRINT=$TARGET_CANONICAL"
+            echo "H0_STATUS=$H0_STATUS"
             echo "RESOLVED_OPERATOR=$RESOLVED_OPERATOR"
           } >> "$GITHUB_ENV"
 
           {
-            echo "node_id=$NODE_VAL"
-            echo "mode=$MODE_VAL"
-            echo "fingerprint=$FINGERPRINT"
+            echo "validated_node=$NODE_VAL"
+            echo "resolved_mode=$MODE_VAL"
+            echo "baseline_raw_fingerprint=$BASELINE_RAW"
+            echo "baseline_canonical_fingerprint=$BASELINE_CANONICAL"
+            echo "raw_fingerprint=$TARGET_RAW"
+            echo "canonical_fingerprint=$TARGET_CANONICAL"
+            echo "h0_status=$H0_STATUS"
           } >> "$GITHUB_OUTPUT"
 
       - name: Execute Sovereign Protocol
         run: |
           set -euo pipefail
           echo "::group::Protocol Execution ($VALIDATED_MODE)"
-          echo "Engine: $ENGINE_NAME | Node: $VALIDATED_NODE | Operator: $RESOLVED_OPERATOR | SHA-256: $CONTENT_FINGERPRINT"
+          echo "Engine: $ENGINE_NAME | Node: $VALIDATED_NODE | Operator: $RESOLVED_OPERATOR | H0: $H0_STATUS | Target Canonical SHA-256: $CANONICAL_FINGERPRINT"
           case "$VALIDATED_MODE" in
             consensus)
-              echo "[CONSENSUS] Verifying quorum integrity and node state $VALIDATED_NUM/$VALIDATED_TOTAL..."
+              echo "[CONSENSUS] Verifying baseline integrity and node state $VALIDATED_NUM/$VALIDATED_TOTAL..."
               ;;
             worker)
               echo "[WORKER] Running isolated execution for node $VALIDATED_NUM/$VALIDATED_TOTAL..."
@@ -202,12 +270,17 @@ jobs:
           JOB_STATUS: ${{ job.status }}
         run: |
           {
-            echo "### $ENGINE_NAME — Execution Report"
-            echo "- **Node:** \`${VALIDATED_NODE:-N/A}\` (Limit: \`${VALIDATED_MAX:-500}\`)"
+            echo "### $ENGINE_NAME - Execution Report"
+            echo "- **Node:** \`${VALIDATED_NODE:-N/A}\` (Limit: \`${VALIDATED_MAX:-1}\`)"
             echo "- **Mode:** \`${VALIDATED_MODE:-N/A}\`"
+            echo "- **Baseline File:** \`${BASELINE_FILE_PATH:-none}\`"
+            echo "- **Baseline Raw SHA-256:** \`${BASELINE_RAW_FINGERPRINT:-none}\`"
+            echo "- **Baseline Canonical SHA-256:** \`${BASELINE_CANONICAL_FINGERPRINT:-none}\`"
             echo "- **Target File:** \`${TARGET_FILE_PATH:-none}\`"
-            echo "- **SHA-256 Seal:** \`${CONTENT_FINGERPRINT:-none}\`"
+            echo "- **Target Raw SHA-256:** \`${RAW_FINGERPRINT:-none}\`"
+            echo "- **Target Canonical SHA-256:** \`${CANONICAL_FINGERPRINT:-none}\`"
+            echo "- **H0 Status:** \`${H0_STATUS:-uncompared}\`"
             echo "- **Operator (HITL):** \`${RESOLVED_OPERATOR:-$GITHUB_ACTOR}\`"
-            echo "- **Branch / Commit:** \`${GITHUB_REF_NAME}\` (\`${GITHUB_SHA::7}\`)"
+            echo "- **Branch / Commit:** \`${GITHUB_REF_NAME}\` (\`${GITHUB_SHA:0:7}\`)"
             echo "- **Status:** \`${JOB_STATUS}\`"
           } >> "$GITHUB_STEP_SUMMARY"
